@@ -1,0 +1,55 @@
+{
+  "expo": {
+    "name": "IdeaStock",
+    "slug": "idea-stock",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "android": {
+      "package": "com.ideastock.app",
+      "softwareKeyboardLayoutMode": "resize",
+      "edgeToEdgeEnabled": true,
+      "adaptiveIcon": {
+        "backgroundColor": "#2563EB"
+      },
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.INTERNET"
+      ]
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.ideastock.app",
+      "infoPlist": {
+        "NSSpeechRecognitionUsageDescription": "音声でアイデアを素早くメモするために音声認識を使用します。",
+        "NSMicrophoneUsageDescription": "アイデアの音声入力を行うためにマイクを使用します。"
+      }
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "name": "IdeaStock",
+      "shortName": "IdeaStock",
+      "description": "声やテキストでひらめきを即ストックし、ラベルで整理できるアイデア管理アプリ",
+      "lang": "ja",
+      "display": "standalone",
+      "themeColor": "#FACC15",
+      "backgroundColor": "#F6F9FC"
+    },
+    "plugins": [
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "アイデアの音声入力を行うためにマイクへのアクセスを許可してください。",
+          "speechRecognitionPermission": "音声を自動でテキスト化するために音声認識を許可してください。",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox"
+          ]
+        }
+      ],
+      "expo-asset",
+      "expo-font"
+    ]
+  }
+}
