@@ -5,7 +5,6 @@
 
 import React, { useState } from "react";
 import {
-  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -47,6 +46,8 @@ export function LabelManagerSheet({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
   const [editingColor, setEditingColor] = useState<LabelColorKey>("sky");
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [duplicateError, setDuplicateError] = useState<string | null>(null);
 
   const countIdeasForLabel = (labelId: string) =>
     ideas.filter((idea) => !idea.isArchived && idea.labelIds.includes(labelId)).length;
@@ -55,15 +56,17 @@ export function LabelManagerSheet({
     const trimmed = newName.trim();
     if (!trimmed) return;
     if (labels.some((l) => l.name.toLowerCase() === trimmed.toLowerCase())) {
-      Alert.alert("同じ名前のラベルがあります", "別のラベル名を入力してください。");
+      setDuplicateError("同じ名前のラベルがすでに存在します。");
       return;
     }
+    setDuplicateError(null);
     onCreateLabel(trimmed, newColor);
     setNewName("");
     setNewColor(pickNextPastelColor(labels.length + 1));
   };
 
   const startEdit = (label: Label) => {
+    setDeletingId(null);
     setEditingId(label.id);
     setEditingName(label.name);
     setEditingColor(label.colorKey);
@@ -75,21 +78,6 @@ export function LabelManagerSheet({
     if (!trimmed) return;
     onUpdateLabel(editingId, trimmed, editingColor);
     setEditingId(null);
-  };
-
-  const confirmDelete = (label: Label) => {
-    Alert.alert(
-      `ラベル「${label.name}」を削除しますか？`,
-      "ラベルは削除されますが、アイデア本体は残ります。",
-      [
-        { text: "キャンセル", style: "cancel" },
-        {
-          text: "削除する",
-          style: "destructive",
-          onPress: () => onDeleteLabel(label.id),
-        },
-      ]
-    );
   };
 
   return (
@@ -144,7 +132,10 @@ export function LabelManagerSheet({
               <View style={styles.createRow}>
                 <TextInput
                   value={newName}
-                  onChangeText={setNewName}
+                  onChangeText={(v) => {
+                    setNewName(v);
+                    if (duplicateError) setDuplicateError(null);
+                  }}
                   placeholder="例: 副業、旅行、デザイン"
                   placeholderTextColor={theme.textMuted}
                   onSubmitEditing={handleCreate}
@@ -172,6 +163,11 @@ export function LabelManagerSheet({
                   <Text style={styles.createBtnText}>追加</Text>
                 </Pressable>
               </View>
+              {Boolean(duplicateError) && (
+                <Text style={[styles.errorHint, { color: theme.danger }]}>
+                  {duplicateError}
+                </Text>
+              )}
 
               <View style={styles.paletteRow}>
                 {LABEL_COLOR_PALETTE.map((spec) => {
@@ -264,6 +260,35 @@ export function LabelManagerSheet({
                         })}
                       </View>
                     </View>
+                  ) : deletingId === label.id ? (
+                    <View style={styles.deleteConfirmRow}>
+                      <Text style={[styles.deleteConfirmMsg, { color: theme.danger }]}>
+                        「{label.name}」を削除しますか？（アイデア本体は残ります）
+                      </Text>
+                      <View style={styles.rowActions}>
+                        <Pressable
+                          onPress={() => setDeletingId(null)}
+                          style={[styles.confirmChipBtn, { backgroundColor: theme.bgChip }]}
+                        >
+                          <Text
+                            style={[styles.confirmChipText, { color: theme.textSecondary }]}
+                          >
+                            やめる
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => {
+                            onDeleteLabel(label.id);
+                            setDeletingId(null);
+                          }}
+                          style={[styles.confirmChipBtn, { backgroundColor: theme.danger }]}
+                        >
+                          <Text style={[styles.confirmChipText, { color: "#FFFFFF" }]}>
+                            削除
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
                   ) : (
                     <View style={styles.rowMain}>
                       <LabelBadge
@@ -286,7 +311,10 @@ export function LabelManagerSheet({
                           />
                         </Pressable>
                         <Pressable
-                          onPress={() => confirmDelete(label)}
+                          onPress={() => {
+                            setEditingId(null);
+                            setDeletingId(label.id);
+                          }}
                           style={[styles.iconActionBtn, { backgroundColor: theme.dangerSoft }]}
                           accessibilityLabel={`${label.name}を削除`}
                         >
@@ -429,5 +457,29 @@ const styles = StyleSheet.create({
   },
   editBlock: {
     gap: 10,
+  },
+  errorHint: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  deleteConfirmRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  deleteConfirmMsg: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
+  confirmChipBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 9,
+  },
+  confirmChipText: {
+    fontSize: 12,
+    fontWeight: "700",
   },
 });

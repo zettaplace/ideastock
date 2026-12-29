@@ -353,6 +353,8 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
   };
 
   const handleToggleArchive = (ideaId: string) => {
+    const target = ideas.find((i) => i.id === ideaId);
+    const willArchive = target ? !target.isArchived : true;
     const nowIso = new Date().toISOString();
     const nextIdeas = ideas.map((item) =>
       item.id === ideaId
@@ -366,6 +368,11 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
         : item
     );
     persistIdeas(nextIdeas);
+    showToast(
+      willArchive
+        ? "アーカイブに移動しました（ツールバーの📦から見返せます）"
+        : "通常一覧に戻しました"
+    );
   };
 
   const handleDeleteIdea = (ideaId: string) => {
@@ -388,6 +395,7 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
     } else {
       persistIdeas(ideas.filter((item) => item.id !== ideaId));
     }
+    showToast("アイデアを完全削除しました");
   };
 
   const handleCreateLabel = (name: string, colorKey: LabelColorKey) => {
@@ -727,7 +735,7 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
         </View>
       </View>
 
-      {/* 省スペース・ラベルプルダウン & CSVエクスポートバー */}
+      {/* 省スペース・ラベルプルダウン & アーカイブ & CSVエクスポートバー */}
       <View style={styles.toolbarRow}>
         <LabelFilterDropdown
           labels={visibleLabels}
@@ -747,9 +755,47 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
         />
 
         <Pressable
+          onPress={() => {
+            if (showArchived) {
+              handleSelectAllLabels();
+            } else {
+              handleSelectArchived();
+            }
+          }}
+          style={({ pressed }) => [
+            styles.toolbarBtn,
+            {
+              backgroundColor: showArchived
+                ? theme.accentBlue
+                : theme.bgSurface,
+              borderColor: showArchived
+                ? theme.accentBlue
+                : theme.borderSubtle,
+              opacity: pressed ? 0.8 : 1,
+            },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="アーカイブ一覧を切り替え"
+        >
+          <Ionicons
+            name={showArchived ? "archive" : "archive-outline"}
+            size={16}
+            color={showArchived ? "#FFFFFF" : theme.textSecondary}
+          />
+          <Text
+            style={[
+              styles.toolbarBtnText,
+              { color: showArchived ? "#FFFFFF" : theme.textPrimary },
+            ]}
+          >
+            {archivedIdeaCount}
+          </Text>
+        </Pressable>
+
+        <Pressable
           onPress={handleExportCsv}
           style={({ pressed }) => [
-            styles.csvExportBtn,
+            styles.toolbarBtn,
             {
               backgroundColor: theme.bgSurface,
               borderColor: theme.borderSubtle,
@@ -760,11 +806,46 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
           accessibilityLabel="CSVでエクスポート"
         >
           <Ionicons name="download-outline" size={16} color={theme.accentTeal} />
-          <Text style={[styles.csvExportText, { color: theme.textPrimary }]}>
-            CSV出力
+          <Text style={[styles.toolbarBtnText, { color: theme.textPrimary }]}>
+            CSV
           </Text>
         </Pressable>
       </View>
+
+      {/* アーカイブ表示中バナー */}
+      {showArchived && (
+        <View style={styles.archiveBannerWrap}>
+          <View
+            style={[
+              styles.archiveBanner,
+              {
+                backgroundColor: theme.bgChip,
+                borderColor: theme.borderSubtle,
+              },
+            ]}
+          >
+            <View style={styles.archiveBannerLeft}>
+              <Ionicons name="archive" size={15} color={theme.accentBlue} />
+              <Text
+                style={[styles.archiveBannerText, { color: theme.textPrimary }]}
+              >
+                アーカイブ済み（{archivedIdeaCount}件）を表示中
+              </Text>
+            </View>
+            <Pressable
+              onPress={handleSelectAllLabels}
+              style={[
+                styles.archiveBackBtn,
+                { backgroundColor: theme.bgSurface, borderColor: theme.borderSubtle },
+              ]}
+            >
+              <Text style={[styles.archiveBackText, { color: theme.accentBlue }]}>
+                通常一覧へ戻る
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
 
       {/* アイデア一覧 */}
       <FlatList
@@ -1062,18 +1143,52 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     marginBottom: 10,
   },
-  csvExportBtn: {
+  toolbarBtn: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 5,
     height: 40,
-    paddingHorizontal: 12,
+    paddingHorizontal: 11,
     borderRadius: 12,
     borderWidth: 1,
   },
-  csvExportText: {
+  toolbarBtnText: {
     fontSize: 13,
+    fontWeight: "700",
+  },
+  archiveBannerWrap: {
+    paddingHorizontal: 18,
+    marginBottom: 8,
+  },
+  archiveBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    gap: 8,
+  },
+  archiveBannerLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flex: 1,
+  },
+  archiveBannerText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
+  archiveBackBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  archiveBackText: {
+    fontSize: 12,
     fontWeight: "700",
   },
   toastWrap: {

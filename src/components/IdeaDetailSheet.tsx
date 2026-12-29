@@ -6,7 +6,6 @@
 import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -65,6 +64,7 @@ export function IdeaDetailSheet({
   >([]);
   const [newLabelName, setNewLabelName] = useState("");
   const [isReparsing, setIsReparsing] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   useEffect(() => {
     if (!idea) return;
@@ -74,6 +74,7 @@ export function IdeaDetailSheet({
     setPendingNewLabels([]);
     setNewLabelName("");
     setIsReparsing(false);
+    setConfirmingDelete(false);
   }, [idea]);
 
   if (!idea) {
@@ -144,22 +145,9 @@ export function IdeaDetailSheet({
     onClose();
   };
 
-  const handleConfirmDelete = () => {
-    Alert.alert(
-      "アイデアを完全削除しますか？",
-      "この操作は取り消せません。",
-      [
-        { text: "キャンセル", style: "cancel" },
-        {
-          text: "完全削除",
-          style: "destructive",
-          onPress: () => {
-            onDelete(idea.id);
-            onClose();
-          },
-        },
-      ]
-    );
+  const handleExecuteDelete = () => {
+    onDelete(idea.id);
+    onClose();
   };
 
   return (
@@ -345,43 +333,95 @@ export function IdeaDetailSheet({
             </Pressable>
 
             {/* アーカイブ・完全削除 */}
-            <View style={styles.dangerActionsRow}>
-              <Pressable
-                onPress={() => {
-                  onToggleArchive(idea.id);
-                  onClose();
-                }}
+            {confirmingDelete ? (
+              <View
                 style={[
-                  styles.outlineActionBtn,
-                  { borderColor: theme.borderStrong, backgroundColor: theme.bgSurface },
-                ]}
-              >
-                <Ionicons
-                  name={idea.isArchived ? "arrow-undo-outline" : "archive-outline"}
-                  size={16}
-                  color={theme.textSecondary}
-                />
-                <Text style={[styles.outlineActionText, { color: theme.textSecondary }]}>
-                  {idea.isArchived ? "アーカイブ解除" : "アーカイブ"}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                onPress={handleConfirmDelete}
-                style={[
-                  styles.outlineActionBtn,
+                  styles.deleteConfirmBox,
                   {
-                    borderColor: theme.dangerSoft,
                     backgroundColor: theme.dangerSoft,
+                    borderColor: theme.danger,
                   },
                 ]}
               >
-                <Ionicons name="trash-outline" size={16} color={theme.danger} />
-                <Text style={[styles.outlineActionText, { color: theme.danger }]}>
-                  完全削除
+                <Text style={[styles.deleteConfirmText, { color: theme.danger }]}>
+                  このアイデアを完全削除しますか？（取り消せません）
                 </Text>
-              </Pressable>
-            </View>
+                <View style={styles.dangerActionsRow}>
+                  <Pressable
+                    onPress={() => setConfirmingDelete(false)}
+                    style={[
+                      styles.outlineActionBtn,
+                      {
+                        borderColor: theme.borderStrong,
+                        backgroundColor: theme.bgSurface,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.outlineActionText,
+                        { color: theme.textSecondary },
+                      ]}
+                    >
+                      キャンセル
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={handleExecuteDelete}
+                    style={[
+                      styles.outlineActionBtn,
+                      {
+                        borderColor: theme.danger,
+                        backgroundColor: theme.danger,
+                      },
+                    ]}
+                  >
+                    <Ionicons name="trash" size={16} color="#FFFFFF" />
+                    <Text style={[styles.outlineActionText, { color: "#FFFFFF" }]}>
+                      削除を実行
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <View style={styles.dangerActionsRow}>
+                <Pressable
+                  onPress={() => {
+                    onToggleArchive(idea.id);
+                    onClose();
+                  }}
+                  style={[
+                    styles.outlineActionBtn,
+                    { borderColor: theme.borderStrong, backgroundColor: theme.bgSurface },
+                  ]}
+                >
+                  <Ionicons
+                    name={idea.isArchived ? "arrow-undo-outline" : "archive-outline"}
+                    size={16}
+                    color={theme.textSecondary}
+                  />
+                  <Text style={[styles.outlineActionText, { color: theme.textSecondary }]}>
+                    {idea.isArchived ? "アーカイブ解除" : "アーカイブ"}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => setConfirmingDelete(true)}
+                  style={[
+                    styles.outlineActionBtn,
+                    {
+                      borderColor: theme.dangerSoft,
+                      backgroundColor: theme.dangerSoft,
+                    },
+                  ]}
+                >
+                  <Ionicons name="trash-outline" size={16} color={theme.danger} />
+                  <Text style={[styles.outlineActionText, { color: theme.danger }]}>
+                    完全削除
+                  </Text>
+                </Pressable>
+              </View>
+            )}
           </ScrollView>
         </View>
       </KeyboardAvoidingView>
@@ -534,6 +574,18 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: 10,
     marginTop: 4,
+  },
+  deleteConfirmBox: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
+    gap: 8,
+    marginTop: 4,
+  },
+  deleteConfirmText: {
+    fontSize: 13,
+    fontWeight: "700",
+    textAlign: "center",
   },
   outlineActionBtn: {
     flex: 1,
