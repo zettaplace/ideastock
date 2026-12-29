@@ -1,18 +1,27 @@
 /**
- * IdeaStock - Cross-Environment Speech Recognition Adapter
+ * IdeaStock - Production Speech Recognition & Audio Capture Service
  *
- * 1. Android / iOS Development Build: `expo-speech-recognition` のネイティブ音声認識（ja-JP）を使用
- * 2. Web ブラウザ: Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) を使用
- * 3. Expo Go / エミュレータ等（ネイティブモジュール未リンク時）: リアルタイム音声ストリーミングのモック体験を提供
+ * 実運用向けに「実マイク優先」で以下を自動選択します:
+ * 1. Android / iOS Development Build: `expo-speech-recognition`（ネイティブ音声認識 ja-JP）
+ * 2. PC / スマホ ブラウザ（Chrome / Edge / Safari）: Web Speech API（ja-JP）
+ *    ※ Android Chrome の連続認識での重複文字バグを回避する resultIndex ベースの堅牢な結合処理を搭載
+ * 3. Web Speech API 非対応ブラウザ: `MediaRecorder` による実音声録音（Gemini 音声直接解析用）
+ * 4. 明示的に「デモ音声で試す」を押したときのみモック音声ストリーミングを使用
  */
 
 import { Platform } from "react-native";
 
-export type SpeechEngineType = "native" | "web" | "mock";
+export type SpeechEngineType = "native" | "web" | "audio-recorder" | "mock";
+
+export interface RecordedAudioPayload {
+  base64: string;
+  mimeType: string;
+}
 
 export interface SpeechSessionCallbacks {
   onInterim: (transcript: string) => void;
   onFinal: (transcript: string) => void;
+  onAudioCaptured?: (audio: RecordedAudioPayload) => void;
   onError: (message: string) => void;
 }
 
@@ -34,7 +43,10 @@ interface ExpoSpeechNativeModule {
   start: (options: { lang: string; interimResults: boolean; continuous?: boolean }) => void;
   stop: () => void;
   abort?: () => void;
-  addListener?: (eventName: string, listener: (event: Record<string, unknown>) => void) => { remove: () => void };
+  addListener?: (
+    eventName: string,
+    listener: (event: Record<string, unknown>) => void
+  ) => { remove: () => void };
 }
 
 function tryLoadNativeSpeechModule(): ExpoSpeechNativeModule | null {
@@ -42,13 +54,16 @@ function tryLoadNativeSpeechModule(): ExpoSpeechNativeModule | null {
     return null;
   }
   try {
-    // Expo Go ではネイティブモジュールが存在しないため安全に動的ロード
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const mod = require("expo-speech-recognition") as {
       ExpoSpeechRecognitionModule?: ExpoSpeechNativeModule;
     };
     const native = mod?.ExpoSpeechRecognitionModule;
-    if (native && typeof native.start === "function" && typeof native.requestPermissionsAsync === "function") {
+    if (
+      native &&
+      typeof native.start === "function" &&
+      typeof native.requestPermissionsAsync === "function"
+    ) {
       return native;
     }
     return null;
@@ -57,12 +72,23 @@ function tryLoadNativeSpeechModule(): ExpoSpeechNativeModule | null {
   }
 }
 
+interface WebSpeechResultItem {
+  0: { transcript: string };
+  isFinal: boolean;
+}
+
+interface WebSpeechRecognitionEvent {
+  resultIndex: number;
+  results: ArrayLike<WebSpeechResultItem>;
+}
+
 interface WebSpeechRecognitionInstance {
   lang: string;
   interimResults: boolean;
   continuous: boolean;
-  onresult: ((event: { results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }> }) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
+  maxAlternatives: number;
+  onresult: ((event: WebSpeechRecognitionEvent) => void) | null;
+  onerror: ((event: { error: string; message?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
@@ -80,30 +106,75 @@ function getWebSpeechConstructor(): (new () => WebSpeechRecognitionInstance) | n
   return typeof ctor === "function" ? ctor : null;
 }
 
+function canUseWebAudioRecorder(): boolean {
+  if (Platform.OS !== "web" || typeof navigator === "undefined" || typeof window === "undefined") {
+    return false;
+  }
+  const win = window as unknown as Record<string, unknown>;
+  return Boolean(navigator.mediaDevices?.getUserMedia && typeof win.MediaRecorder === "function");
+}
+
+function translateWebSpeechError(errorCode: string): string {
+  switch (errorCode) {
+    case "not-allowed":
+    case "service-not-allowed":
+      return "マイクの使用が許可されていません。ブラウザのアドレスバー付近の権限設定からマイクを許可してください。";
+    case "audio-capture":
+      return "マイクが検出できませんでした。端末のマイク接続や設定を確認してください。";
+    case "no-speech":
+      return "音声が検出されませんでした。マイクに近づいてもう一度話しかけてください。";
+    case "network":
+      return "音声認識サービスへの接続に失敗しました。通信環境をご確認ください。";
+    default:
+      return `音声認識でエラーが発生しました（${errorCode}）。もう一度お試しいただくか、テキスト入力をご利用ください。`;
+  }
+}
+
+function isAndroidWebBrowser(): boolean {
+  if (Platform.OS !== "web" || typeof navigator === "undefined") return false;
+  return /Android/i.test(navigator.userAgent || "");
+}
+
 export function detectAvailableSpeechEngine(): SpeechEngineType {
   if (tryLoadNativeSpeechModule()) return "native";
   if (getWebSpeechConstructor()) return "web";
+  if (canUseWebAudioRecorder()) return "audio-recorder";
   return "mock";
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("録音データの変換に失敗しました。"));
+    reader.onloadend = () => {
+      const result = String(reader.result || "");
+      const base64 = result.includes(",") ? result.split(",")[1] : result;
+      resolve(base64);
+    };
+    reader.readAsDataURL(blob);
+  });
 }
 
 let mockSampleCursor = 0;
 
 /**
- * 音声認識セッションを開始する。
- * forceMock=true の場合、または実機ネイティブ音声モジュールがない場合はモックストリーミングを起動。
+ * 音声入力セッションを開始する。
+ * デフォルトでは常に実マイク（ネイティブ → Web Speech API → MediaRecorder）を使用します。
  */
 export async function startSpeechCapture(
   callbacks: SpeechSessionCallbacks,
-  options: { forceMock?: boolean; sampleIndex?: number } = {}
+  options: { useMockDemo?: boolean; preferAudioRecorder?: boolean; sampleIndex?: number } = {}
 ): Promise<SpeechSessionController> {
-  if (!options.forceMock) {
+  if (!options.useMockDemo) {
     // 1. Android / iOS ネイティブ音声認識
     const nativeMod = tryLoadNativeSpeechModule();
     if (nativeMod) {
       try {
         const perm = await nativeMod.requestPermissionsAsync();
         if (!perm.granted) {
-          callbacks.onError("マイクまたは音声認識の権限が許可されていません。端末の設定から許可してください。");
+          callbacks.onError(
+            "マイクまたは音声認識の権限が許可されていません。端末の設定からマイク権限を許可してください。"
+          );
           return { engine: "native", stop: () => {}, cancel: () => {} };
         }
 
@@ -147,7 +218,9 @@ export async function startSpeechCapture(
               cleanup();
               if (!finalized) {
                 finalized = true;
-                callbacks.onError(String(event.message || event.error || "音声認識でエラーが発生しました。"));
+                callbacks.onError(
+                  String(event.message || event.error || "音声認識でエラーが発生しました。")
+                );
               }
             })
           );
@@ -175,66 +248,228 @@ export async function startSpeechCapture(
           },
         };
       } catch {
-        // Expo Go等でネイティブ呼び出し失敗時は自動でモックへフォールバック
+        // ネイティブ起動失敗時は次のエンジンへフォールバック
       }
     }
 
-    // 2. Web Speech API
-    const WebSpeech = getWebSpeechConstructor();
+    // 2. Web Speech API（PC Chrome / Android Chrome / Edge / Safari）
+    const WebSpeech = !options.preferAudioRecorder ? getWebSpeechConstructor() : null;
     if (WebSpeech) {
-      const recognition = new WebSpeech();
-      recognition.lang = "ja-JP";
-      recognition.interimResults = true;
-      recognition.continuous = true;
-
-      let latestTranscript = "";
+      let stoppedByUser = false;
       let cancelled = false;
+      let finalized = false;
+      let committedText = "";
+      let currentInterim = "";
+      let activeRecognition: WebSpeechRecognitionInstance | null = null;
+      const androidWeb = isAndroidWebBrowser();
 
-      recognition.onresult = (event) => {
-        let combined = "";
-        for (let i = 0; i < event.results.length; i += 1) {
-          combined += event.results[i][0].transcript;
-        }
-        latestTranscript = combined.trim();
-        callbacks.onInterim(latestTranscript);
+      const buildDisplayText = () => `${committedText}${currentInterim}`.trim();
+
+      const finishOnce = () => {
+        if (finalized || cancelled) return;
+        finalized = true;
+        callbacks.onFinal(buildDisplayText());
       };
 
-      recognition.onerror = (event) => {
-        if (!cancelled) {
-          callbacks.onError(`音声認識エラー (${event.error})。モック音声またはテキスト入力をお試しください。`);
+      const startRecognitionLoop = () => {
+        const recognition = new WebSpeech();
+        activeRecognition = recognition;
+        recognition.lang = "ja-JP";
+        recognition.interimResults = true;
+        // Android Chrome では continuous=true で重複文字が出やすいため false + 自動再開にする
+        recognition.continuous = !androidWeb;
+        recognition.maxAlternatives = 1;
+
+        recognition.onresult = (event) => {
+          let sessionFinal = "";
+          let sessionInterim = "";
+
+          if (androidWeb) {
+            // Android Chrome では1セッションごとに最新結果を読むと重複しない
+            for (let i = event.resultIndex; i < event.results.length; i += 1) {
+              const seg = event.results[i][0]?.transcript || "";
+              if (event.results[i].isFinal) {
+                sessionFinal += seg;
+              } else {
+                sessionInterim += seg;
+              }
+            }
+            if (sessionFinal) {
+              committedText = `${committedText}${committedText ? " " : ""}${sessionFinal.trim()}`;
+              currentInterim = "";
+            } else {
+              currentInterim = sessionInterim;
+            }
+          } else {
+            let fullFinal = "";
+            let fullInterim = "";
+            for (let i = 0; i < event.results.length; i += 1) {
+              const seg = event.results[i][0]?.transcript || "";
+              if (event.results[i].isFinal) {
+                fullFinal += seg;
+              } else {
+                fullInterim += seg;
+              }
+            }
+            committedText = fullFinal;
+            currentInterim = fullInterim;
+          }
+
+          callbacks.onInterim(buildDisplayText());
+        };
+
+        recognition.onerror = (event) => {
+          if (cancelled) return;
+          // ユーザー停止直後の aborted や一時的な無音はエラー扱いしない
+          if (event.error === "aborted" && stoppedByUser) {
+            finishOnce();
+            return;
+          }
+          if (event.error === "no-speech" && buildDisplayText().length > 0) {
+            return;
+          }
+          finalized = true;
+          callbacks.onError(translateWebSpeechError(event.error));
+        };
+
+        recognition.onend = () => {
+          if (cancelled || finalized) return;
+          // Android Chrome で無音区切りにより自動終了した場合、ユーザーが止めるまで継続
+          if (!stoppedByUser && androidWeb) {
+            try {
+              startRecognitionLoop();
+              return;
+            } catch {
+              // 再開できなければそのまま確定
+            }
+          }
+          finishOnce();
+        };
+
+        try {
+          recognition.start();
+        } catch (err) {
+          finalized = true;
+          callbacks.onError(
+            err instanceof Error
+              ? `音声認識を開始できませんでした: ${err.message}`
+              : "音声認識を開始できませんでした。"
+          );
         }
       };
 
-      recognition.onend = () => {
-        if (!cancelled) {
-          callbacks.onFinal(latestTranscript);
-        }
-      };
-
-      recognition.start();
+      startRecognitionLoop();
 
       return {
         engine: "web",
         stop: () => {
+          stoppedByUser = true;
           try {
-            recognition.stop();
+            activeRecognition?.stop();
           } catch {
             // ignore
           }
+          // stop() 後に onend が遅れる環境でも確実に完了させる安全タイマー
+          setTimeout(() => {
+            finishOnce();
+          }, 450);
         },
         cancel: () => {
           cancelled = true;
+          stoppedByUser = true;
           try {
-            recognition.abort();
+            activeRecognition?.abort();
           } catch {
             // ignore
           }
         },
       };
     }
+
+    // 3. MediaRecorder 実マイク録音（Web Speech 非対応ブラウザ or Gemini 音声直接解析用）
+    if (canUseWebAudioRecorder()) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mimeCandidates = [
+          "audio/webm;codecs=opus",
+          "audio/webm",
+          "audio/mp4",
+          "audio/ogg",
+        ];
+        const chosenMime =
+          mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+
+        const recorder = chosenMime
+          ? new MediaRecorder(stream, { mimeType: chosenMime })
+          : new MediaRecorder(stream);
+
+        const chunks: Blob[] = [];
+        let cancelled = false;
+        let seconds = 0;
+        const tickTimer = setInterval(() => {
+          seconds += 1;
+          callbacks.onInterim(`🎙 録音中...（${seconds}秒）話し終えたら「終了してAI整形」を押してください`);
+        }, 1000);
+
+        const stopTracks = () => {
+          clearInterval(tickTimer);
+          stream.getTracks().forEach((t) => t.stop());
+        };
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            chunks.push(ev.data);
+          }
+        };
+
+        recorder.onstop = async () => {
+          stopTracks();
+          if (cancelled) return;
+          try {
+            const mimeType = recorder.mimeType || chosenMime || "audio/webm";
+            const blob = new Blob(chunks, { type: mimeType });
+            const base64 = await blobToBase64(blob);
+            if (callbacks.onAudioCaptured) {
+              callbacks.onAudioCaptured({ base64, mimeType });
+            } else {
+              callbacks.onError("音声解析コールバックが設定されていません。");
+            }
+          } catch (err) {
+            callbacks.onError(
+              err instanceof Error ? err.message : "録音データの処理に失敗しました。"
+            );
+          }
+        };
+
+        recorder.start();
+        callbacks.onInterim("🎙 録音を開始しました。そのまま話しかけてください…");
+
+        return {
+          engine: "audio-recorder",
+          stop: () => {
+            if (recorder.state !== "inactive") {
+              recorder.stop();
+            }
+          },
+          cancel: () => {
+            cancelled = true;
+            if (recorder.state !== "inactive") {
+              recorder.stop();
+            } else {
+              stopTracks();
+            }
+          },
+        };
+      } catch {
+        callbacks.onError(
+          "マイクへのアクセスが許可されていません。ブラウザの設定からマイクを許可してください。"
+        );
+        return { engine: "audio-recorder", stop: () => {}, cancel: () => {} };
+      }
+    }
   }
 
-  // 3. モック音声ストリーミング（Expo Go / ローカル即動作確認用）
+  // 4. モック音声デモ（明示的にデモを選んだ場合、またはマイク非対応環境）
   const idx =
     typeof options.sampleIndex === "number"
       ? options.sampleIndex % MOCK_VOICE_SAMPLES.length

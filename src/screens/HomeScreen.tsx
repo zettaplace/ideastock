@@ -20,6 +20,7 @@ import {
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { AISettingsSheet } from "../components/AISettingsSheet";
 import { CloudSyncSheet } from "../components/CloudSyncSheet";
 import { IdeaCard } from "../components/IdeaCard";
 import { IdeaDetailSheet } from "../components/IdeaDetailSheet";
@@ -32,7 +33,11 @@ import {
   LabelMatchMode,
 } from "../components/LabelFilterDropdown";
 import { LabelManagerSheet } from "../components/LabelManagerSheet";
-import { getAIConfigStatus } from "../services/aiParserService";
+import {
+  DEFAULT_GEMINI_MODEL,
+  getAIConfigStatus,
+  loadLocalAICredentials,
+} from "../services/aiParserService";
 import {
   loadLastSyncedAt,
   loadSupabaseConfig,
@@ -69,6 +74,9 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
   const [captureMode, setCaptureMode] = useState<InputSource>("voice");
   const [selectedIdea, setSelectedIdea] = useState<Idea | null>(null);
   const [labelManagerVisible, setLabelManagerVisible] = useState(false);
+  const [aiSettingsVisible, setAiSettingsVisible] = useState(false);
+  const [runtimeGeminiKey, setRuntimeGeminiKey] = useState("");
+  const [runtimeGeminiModel, setRuntimeGeminiModel] = useState(DEFAULT_GEMINI_MODEL);
   const [cloudSyncVisible, setCloudSyncVisible] = useState(false);
   const [supabaseConfig, setSupabaseConfig] = useState<SupabaseConfig | null>(null);
   const [supabaseSession, setSupabaseSession] = useState<SupabaseSession | null>(null);
@@ -162,12 +170,14 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
         const [
           { ideas: loadedIdeas, labels: loadedLabels },
           mockFlag,
+          loadedAiCreds,
           loadedConfig,
           loadedSession,
           loadedLastSync,
         ] = await Promise.all([
           ideaRepository.initialize(),
           ideaRepository.getForceMockMode(),
+          loadLocalAICredentials(),
           loadSupabaseConfig(),
           loadSupabaseSession(),
           loadLastSyncedAt(),
@@ -177,6 +187,8 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
         setLabels(loadedLabels);
         latestDataRef.current = { ideas: loadedIdeas, labels: loadedLabels };
         setForceMockAI(mockFlag);
+        setRuntimeGeminiKey(loadedAiCreds.apiKey);
+        setRuntimeGeminiModel(loadedAiCreds.model);
         setSupabaseConfig(loadedConfig);
         setSupabaseSession(loadedSession);
         setLastSyncedAt(loadedLastSync);
@@ -213,10 +225,12 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
     scheduleAutoSync();
   };
 
-  const aiStatus = useMemo(() => getAIConfigStatus(forceMockAI), [forceMockAI]);
+  const aiStatus = useMemo(
+    () => getAIConfigStatus(forceMockAI, runtimeGeminiKey, runtimeGeminiModel),
+    [forceMockAI, runtimeGeminiKey, runtimeGeminiModel]
+  );
 
-  const handleToggleMockMode = () => {
-    const next = !forceMockAI;
+  const handleSetForceMockMode = (next: boolean) => {
     setForceMockAI(next);
     ideaRepository.setForceMockMode(next).catch(() => {});
     Haptics.selectionAsync().catch(() => {});
@@ -611,7 +625,7 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
           </Pressable>
 
           <Pressable
-            onPress={handleToggleMockMode}
+            onPress={() => setAiSettingsVisible(true)}
             style={[
               styles.aiStatusChip,
               {
@@ -625,7 +639,7 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
                     : theme.accentBlueBorder,
               },
             ]}
-            accessibilityLabel="AIモード切替"
+            accessibilityLabel="AI・音声設定を開く"
           >
             <Ionicons
               name="sparkles"
@@ -643,7 +657,7 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
                 },
               ]}
             >
-              {aiStatus.mode === "mock" ? "モックAI" : "AI連携"}
+              {aiStatus.mode === "mock" ? "AI設定" : "Gemini AI"}
             </Text>
           </Pressable>
 
@@ -897,6 +911,8 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
         initialMode={captureMode}
         existingLabels={visibleLabels}
         forceMockAI={forceMockAI}
+        runtimeApiKey={runtimeGeminiKey}
+        runtimeModel={runtimeGeminiModel}
         theme={theme}
         onClose={() => setCaptureVisible(false)}
         onSave={handleSaveCapturedIdea}
@@ -906,11 +922,28 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
         idea={selectedIdea}
         labels={visibleLabels}
         forceMockAI={forceMockAI}
+        runtimeApiKey={runtimeGeminiKey}
+        runtimeModel={runtimeGeminiModel}
         theme={theme}
         onClose={() => setSelectedIdea(null)}
         onUpdate={handleUpdateIdea}
         onToggleArchive={handleToggleArchive}
         onDelete={handleDeleteIdea}
+      />
+
+      <AISettingsSheet
+        visible={aiSettingsVisible}
+        apiKey={runtimeGeminiKey}
+        model={runtimeGeminiModel}
+        forceMockAI={forceMockAI}
+        theme={theme}
+        onClose={() => setAiSettingsVisible(false)}
+        onSavedCredentials={(key, model) => {
+          setRuntimeGeminiKey(key);
+          setRuntimeGeminiModel(model);
+          showToast(key ? "Gemini AI 設定を保存しました" : "ローカル整形モードに切り替えました");
+        }}
+        onToggleForceMock={handleSetForceMockMode}
       />
 
       <LabelManagerSheet

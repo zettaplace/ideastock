@@ -30,9 +30,10 @@ import {
   ParsedIdeaCandidate,
   SuggestedLabel,
 } from "../types/idea";
-import { parseIdeaInput } from "../services/aiParserService";
+import { parseIdeaInput, parseRecordedAudio } from "../services/aiParserService";
 import {
   MOCK_VOICE_SAMPLES,
+  RecordedAudioPayload,
   SpeechEngineType,
   SpeechSessionController,
   startSpeechCapture,
@@ -53,6 +54,8 @@ interface QuickCaptureSheetProps {
   initialMode: InputSource;
   existingLabels: Label[];
   forceMockAI: boolean;
+  runtimeApiKey: string;
+  runtimeModel: string;
   theme: AppTheme;
   onClose: () => void;
   onSave: (payload: SaveCapturedIdeaPayload) => void;
@@ -65,6 +68,8 @@ export function IdeaQuickCaptureSheet({
   initialMode,
   existingLabels,
   forceMockAI,
+  runtimeApiKey,
+  runtimeModel,
   theme,
   onClose,
   onSave,
@@ -150,19 +155,7 @@ export function IdeaQuickCaptureSheet({
     return () => loop.stop();
   }, [phase, pulseAnim]);
 
-  const runAIParsing = async (inputText: string, inputSource: InputSource) => {
-    const trimmed = inputText.trim();
-    if (!trimmed) {
-      setPhase("typing");
-      setSpeechError("音声が聞き取れませんでした。もう一度話すか、テキストで入力してください。");
-      return;
-    }
-
-    setPhase("parsing");
-    const parsed = await parseIdeaInput(trimmed, existingLabels, inputSource, {
-      forceMock: forceMockAI,
-    });
-
+  const applyParsedCandidate = (parsed: ParsedIdeaCandidate) => {
     setCandidate(parsed);
     setTitle(parsed.title);
     setBody(parsed.body);
@@ -186,7 +179,45 @@ export function IdeaQuickCaptureSheet({
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
   };
 
-  const beginVoiceCapture = async (sampleIndex?: number) => {
+  const runAIParsing = async (inputText: string, inputSource: InputSource) => {
+    const trimmed = inputText.trim();
+    if (!trimmed) {
+      setPhase("typing");
+      setSpeechError("音声が聞き取れませんでした。もう一度話すか、テキストで入力してください。");
+      return;
+    }
+
+    setPhase("parsing");
+    const parsed = await parseIdeaInput(trimmed, existingLabels, inputSource, {
+      forceMock: forceMockAI,
+      runtimeApiKey,
+      runtimeModel,
+    });
+    applyParsedCandidate(parsed);
+  };
+
+  const runAudioParsing = async (audio: RecordedAudioPayload) => {
+    setPhase("parsing");
+    try {
+      const parsed = await parseRecordedAudio(audio, existingLabels, {
+        forceMock: forceMockAI,
+        runtimeApiKey,
+        runtimeModel,
+      });
+      setRawText(parsed.body);
+      applyParsedCandidate(parsed);
+    } catch (err) {
+      setSpeechError(
+        err instanceof Error ? err.message : "録音音声の解析に失敗しました。"
+      );
+      setPhase("typing");
+    }
+  };
+
+  const beginVoiceCapture = async (options?: {
+    useMockDemo?: boolean;
+    sampleIndex?: number;
+  }) => {
     stopSpeechSafely(true);
     setSpeechError(null);
     setRawText("");
@@ -204,13 +235,20 @@ export function IdeaQuickCaptureSheet({
           setRawText(finalTranscript);
           runAIParsing(finalTranscript, "voice");
         },
+        onAudioCaptured: (audio) => {
+          controllerRef.current = null;
+          runAudioParsing(audio);
+        },
         onError: (msg) => {
           controllerRef.current = null;
           setSpeechError(msg);
           setPhase("typing");
         },
       },
-      { forceMock: forceMockAI, sampleIndex }
+      {
+        useMockDemo: Boolean(options?.useMockDemo),
+        sampleIndex: options?.sampleIndex,
+      }
     );
     controllerRef.current = controller;
     setSpeechEngine(controller.engine);
@@ -294,9 +332,11 @@ export function IdeaQuickCaptureSheet({
 
   const engineLabel =
     speechEngine === "native"
-      ? "Android 音声認識"
+      ? "Android 実マイク音声認識"
       : speechEngine === "web"
-      ? "Web 音声認識"
+      ? "実マイク音声認識（Web Speech）"
+      : speechEngine === "audio-recorder"
+      ? "実マイク録音 → Gemini解析"
       : "モック音声デモ";
 
   return (
@@ -423,7 +463,9 @@ export function IdeaQuickCaptureSheet({
                     {MOCK_VOICE_SAMPLES.map((_, idx) => (
                       <Pressable
                         key={idx}
-                        onPress={() => beginVoiceCapture(idx)}
+                        onPress={() =>
+                          beginVoiceCapture({ useMockDemo: true, sampleIndex: idx })
+                        }
                         style={[
                           styles.sampleChip,
                           {

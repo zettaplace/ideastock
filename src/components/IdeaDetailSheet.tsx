@@ -28,6 +28,8 @@ interface IdeaDetailSheetProps {
   idea: Idea | null;
   labels: Label[];
   forceMockAI: boolean;
+  runtimeApiKey: string;
+  runtimeModel: string;
   theme: AppTheme;
   onClose: () => void;
   onUpdate: (
@@ -47,6 +49,8 @@ export function IdeaDetailSheet({
   idea,
   labels,
   forceMockAI,
+  runtimeApiKey,
+  runtimeModel,
   theme,
   onClose,
   onUpdate,
@@ -109,6 +113,8 @@ export function IdeaDetailSheet({
     try {
       const parsed = await parseIdeaInput(combined, labels, idea.source, {
         forceMock: forceMockAI,
+        runtimeApiKey,
+        runtimeModel,
       });
       setTitle(parsed.title);
       setBody(parsed.body);

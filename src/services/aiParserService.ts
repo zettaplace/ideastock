@@ -1,24 +1,50 @@
 /**
  * IdeaStock - AI Parsing Service (Gemini API / Backend Proxy / Local Mock)
  *
- * 実運用を見据えたAPI連携構造（プロキシ経由またはGemini直接呼び出し）を備えつつ、
- * APIキー未設定時やオフライン時は自動でローカルモックパーサーへフォールバックします。
+ * - 端末ローカル（AsyncStorage）に保存された Gemini API キーまたは環境変数を使用
+ * - テキスト解析に加えて、MediaRecorder で録音した音声の直接マルチモーダル解析にも対応
+ * - APIキー未設定時やオフライン時はローカルモックパーサーへ安全フォールバック
  */
 
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   buildIdeaParserUserPrompt,
   IDEA_PARSER_RESPONSE_SCHEMA,
   IDEA_PARSER_SYSTEM_INSTRUCTION,
 } from "../prompts/ideaParserPrompt";
 import { LABEL_COLOR_PALETTE, pickNextPastelColor } from "../theme/colors";
-import { InputSource, Label, LabelColorKey, ParsedIdeaCandidate, SuggestedLabel } from "../types/idea";
+import {
+  InputSource,
+  Label,
+  LabelColorKey,
+  ParsedIdeaCandidate,
+  SuggestedLabel,
+} from "../types/idea";
 import { runMockIdeaParser } from "./mockParser";
+import { RecordedAudioPayload } from "./speechService";
+
+const STORAGE_KEYS = {
+  GEMINI_KEY: "@ideastock/v1/gemini_api_key",
+  GEMINI_MODEL: "@ideastock/v1/gemini_model",
+} as const;
 
 const VALID_COLOR_KEYS = new Set<string>(LABEL_COLOR_PALETTE.map((c) => c.key));
-const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const AVAILABLE_GEMINI_MODELS = [
+  { id: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite（推奨・高速＆音声対応）" },
+  { id: "gemini-3.5-flash", label: "gemini-3.5-flash（高精度バランス）" },
+  { id: "gemini-3.6-flash", label: "gemini-3.6-flash（次世代Flash）" },
+] as const;
+
+export interface LocalAICredentials {
+  apiKey: string;
+  model: string;
+}
 
 export interface ParseIdeaOptions {
   forceMock?: boolean;
+  runtimeApiKey?: string;
+  runtimeModel?: string;
 }
 
 export interface AIConfigStatus {
@@ -28,11 +54,44 @@ export interface AIConfigStatus {
   hasProxyUrl: boolean;
 }
 
-export function getAIConfigStatus(forceMock = false): AIConfigStatus {
+export async function loadLocalAICredentials(): Promise<LocalAICredentials> {
+  const [[, key], [, model]] = await AsyncStorage.multiGet([
+    STORAGE_KEYS.GEMINI_KEY,
+    STORAGE_KEYS.GEMINI_MODEL,
+  ]);
+  return {
+    apiKey: (key || "").trim(),
+    model: (model || "").trim() || DEFAULT_GEMINI_MODEL,
+  };
+}
+
+export async function saveLocalAICredentials(
+  apiKey: string,
+  model: string
+): Promise<LocalAICredentials> {
+  const cleanedKey = apiKey.trim();
+  const cleanedModel = model.trim() || DEFAULT_GEMINI_MODEL;
+  if (cleanedKey) {
+    await AsyncStorage.setItem(STORAGE_KEYS.GEMINI_KEY, cleanedKey);
+  } else {
+    await AsyncStorage.removeItem(STORAGE_KEYS.GEMINI_KEY);
+  }
+  await AsyncStorage.setItem(STORAGE_KEYS.GEMINI_MODEL, cleanedModel);
+  return { apiKey: cleanedKey, model: cleanedModel };
+}
+
+export function getAIConfigStatus(
+  forceMock = false,
+  runtimeApiKey = "",
+  runtimeModel = ""
+): AIConfigStatus {
   const envMode = (process.env.EXPO_PUBLIC_AI_MODE || "auto").trim().toLowerCase();
-  const apiKey = (process.env.EXPO_PUBLIC_GEMINI_API_KEY || "").trim();
+  const apiKey = runtimeApiKey.trim() || (process.env.EXPO_PUBLIC_GEMINI_API_KEY || "").trim();
   const proxyUrl = (process.env.EXPO_PUBLIC_API_BASE_URL || "").trim();
-  const model = (process.env.EXPO_PUBLIC_GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL;
+  const model =
+    runtimeModel.trim() ||
+    (process.env.EXPO_PUBLIC_GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim() ||
+    DEFAULT_GEMINI_MODEL;
 
   const hasApiKey = Boolean(apiKey);
   const hasProxyUrl = Boolean(proxyUrl);
@@ -71,7 +130,7 @@ function normalizeAIResponse(
   const title =
     typeof rawJson.title === "string" && rawJson.title.trim()
       ? rawJson.title.trim()
-      : rawInput.trim().slice(0, 26);
+      : rawInput.trim().slice(0, 26) || "音声メモ";
 
   const body =
     typeof rawJson.body === "string" && rawJson.body.trim()
@@ -121,13 +180,12 @@ function normalizeAIResponse(
 }
 
 async function callGeminiDirect(
-  rawInput: string,
+  parts: Array<Record<string, unknown>>,
+  rawInputForFallback: string,
   existingLabels: Label[],
-  source: InputSource,
   apiKey: string,
   model: string
 ): Promise<ParsedIdeaCandidate> {
-  const userPrompt = buildIdeaParserUserPrompt(rawInput, existingLabels, source);
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model
   )}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -142,7 +200,7 @@ async function callGeminiDirect(
       contents: [
         {
           role: "user",
-          parts: [{ text: userPrompt }],
+          parts,
         },
       ],
       generationConfig: {
@@ -173,7 +231,7 @@ async function callGeminiDirect(
 
   const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   const parsed = JSON.parse(cleaned) as Record<string, unknown>;
-  return normalizeAIResponse(parsed, rawInput, existingLabels, "gemini", model);
+  return normalizeAIResponse(parsed, rawInputForFallback, existingLabels, "gemini", model);
 }
 
 async function callBackendProxy(
@@ -189,7 +247,11 @@ async function callBackendProxy(
     body: JSON.stringify({
       rawInput,
       source,
-      existingLabels: existingLabels.map((l) => ({ id: l.id, name: l.name, colorKey: l.colorKey })),
+      existingLabels: existingLabels.map((l) => ({
+        id: l.id,
+        name: l.name,
+        colorKey: l.colorKey,
+      })),
       systemInstruction: IDEA_PARSER_SYSTEM_INSTRUCTION,
       responseSchema: IDEA_PARSER_RESPONSE_SCHEMA,
     }),
@@ -204,7 +266,7 @@ async function callBackendProxy(
 }
 
 /**
- * 自然言語のアイデア入力をAI（またはモック）で解析し、保存候補を返す。
+ * テキストまたは音声文字起こし結果を AI（またはモック）で解析し、保存候補を返す。
  */
 export async function parseIdeaInput(
   rawInput: string,
@@ -212,11 +274,14 @@ export async function parseIdeaInput(
   source: InputSource,
   options: ParseIdeaOptions = {}
 ): Promise<ParsedIdeaCandidate> {
-  const status = getAIConfigStatus(options.forceMock);
+  const status = getAIConfigStatus(
+    options.forceMock,
+    options.runtimeApiKey,
+    options.runtimeModel
+  );
 
   if (status.mode === "mock") {
-    // 処理中の自然なフィードバックを見せるため短い待機
-    await new Promise((resolve) => setTimeout(resolve, 420));
+    await new Promise((resolve) => setTimeout(resolve, 350));
     return runMockIdeaParser(rawInput, existingLabels);
   }
 
@@ -225,11 +290,66 @@ export async function parseIdeaInput(
       const proxyUrl = (process.env.EXPO_PUBLIC_API_BASE_URL || "").trim();
       return await callBackendProxy(rawInput, existingLabels, source, proxyUrl);
     }
-    const apiKey = (process.env.EXPO_PUBLIC_GEMINI_API_KEY || "").trim();
-    return await callGeminiDirect(rawInput, existingLabels, source, apiKey, status.model);
+    const apiKey =
+      (options.runtimeApiKey || "").trim() ||
+      (process.env.EXPO_PUBLIC_GEMINI_API_KEY || "").trim();
+    const userPrompt = buildIdeaParserUserPrompt(rawInput, existingLabels, source);
+    return await callGeminiDirect(
+      [{ text: userPrompt }],
+      rawInput,
+      existingLabels,
+      apiKey,
+      status.model
+    );
   } catch (err) {
-    // オフライン時・APIエラー時もユーザーのひらめきを絶対に止めないようモックへ安全フォールバック
     console.warn("[IdeaStock] AI API呼び出しに失敗したためローカルモックへフォールバック:", err);
     return runMockIdeaParser(rawInput, existingLabels);
   }
+}
+
+/**
+ * MediaRecorder で録音した実音声を Gemini マルチモーダルで直接文字起こし＆構造化解析する。
+ */
+export async function parseRecordedAudio(
+  audio: RecordedAudioPayload,
+  existingLabels: Label[],
+  options: ParseIdeaOptions = {}
+): Promise<ParsedIdeaCandidate> {
+  const status = getAIConfigStatus(
+    options.forceMock,
+    options.runtimeApiKey,
+    options.runtimeModel
+  );
+  const apiKey =
+    (options.runtimeApiKey || "").trim() ||
+    (process.env.EXPO_PUBLIC_GEMINI_API_KEY || "").trim();
+
+  if (!apiKey || status.mode === "mock") {
+    throw new Error(
+      "このブラウザでは録音音声を解析するために Gemini API キーが必要です。右上のAI設定からキーを入力するか、Chrome / Safari ブラウザをご利用ください。"
+    );
+  }
+
+  const cleanMime = audio.mimeType.split(";")[0].trim() || "audio/webm";
+  const prompt = buildIdeaParserUserPrompt(
+    "（添付の日本語音声を正確に文字起こしし、フィラーを取り除いてタイトル・本文・推奨ラベルを抽出してください）",
+    existingLabels,
+    "voice"
+  );
+
+  return callGeminiDirect(
+    [
+      {
+        inlineData: {
+          mimeType: cleanMime,
+          data: audio.base64,
+        },
+      },
+      { text: prompt },
+    ],
+    "（音声録音から生成）",
+    existingLabels,
+    apiKey,
+    status.model
+  );
 }
