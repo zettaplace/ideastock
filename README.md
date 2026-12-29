@@ -122,3 +122,16 @@ npm run build:web
    ```
 3. GitHub リポジトリの **Settings > Pages > Build and deployment > Source** を **`GitHub Actions`** に変更する
 4. 数分で **`https://<あなたのユーザー名>.github.io/ideastock/`** に HTTPS の Webアプリが公開され、スマホ（Android Chrome / iPhone Safari）のブラウザからそのまま利用・ホーム画面追加できます。
+
+---
+
+## Supabase クラウド同期のセットアップ（PC・スマホ共通リスト）
+
+Row Level Security（RLS）により、ログインした本人のデータだけが安全に同期されます。
+
+1. [Supabase](https://supabase.com/) で無料プロジェクトを作成
+2. 左メニュー **SQL Editor** を開き、`supabase/schema.sql` の内容を貼り付けて実行
+3. **Project Settings > API** から **Project URL** と **Anon / Publishable Key** をコピー
+4. アプリ画面右上の **クラウドアイコン（☁️）** を開き、URL と Key を保存 → メール＆パスワードで新規登録／ログイン
+   - ※ GitHub リポジトリの **Settings > Secrets and variables > Actions > Variables** に `EXPO_PUBLIC_SUPABASE_URL` と `EXPO_PUBLIC_SUPABASE_ANON_KEY` を登録しておくと、各端末でURL入力する手間も省けます。
+5. PC とスマホの両方で同じアカウントにログインすると、アイデアの作成・編集・アーカイブ・削除・ラベル変更が自動で双方向同期されます。

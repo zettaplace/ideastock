@@ -20,6 +20,7 @@ import {
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { CloudSyncSheet } from "../components/CloudSyncSheet";
 import { IdeaCard } from "../components/IdeaCard";
 import { IdeaDetailSheet } from "../components/IdeaDetailSheet";
 import {
@@ -32,6 +33,14 @@ import {
 } from "../components/LabelFilterDropdown";
 import { LabelManagerSheet } from "../components/LabelManagerSheet";
 import { getAIConfigStatus } from "../services/aiParserService";
+import {
+  loadLastSyncedAt,
+  loadSupabaseConfig,
+  loadSupabaseSession,
+  SupabaseConfig,
+  SupabaseSession,
+  syncWithSupabase,
+} from "../services/supabaseSyncService";
 import { ideaRepository } from "../storage/ideaRepository";
 import { AppTheme } from "../theme/colors";
 import { Idea, InputSource, Label, LabelColorKey } from "../types/idea";
@@ -60,8 +69,25 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
   const [captureMode, setCaptureMode] = useState<InputSource>("voice");
   const [selectedIdea, setSelectedIdea] = useState<Idea | null>(null);
   const [labelManagerVisible, setLabelManagerVisible] = useState(false);
+  const [cloudSyncVisible, setCloudSyncVisible] = useState(false);
+  const [supabaseConfig, setSupabaseConfig] = useState<SupabaseConfig | null>(null);
+  const [supabaseSession, setSupabaseSession] = useState<SupabaseSession | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestDataRef = useRef<{ ideas: Idea[]; labels: Label[] }>({
+    ideas: [],
+    labels: [],
+  });
+  const syncAuthRef = useRef<{
+    config: SupabaseConfig | null;
+    session: SupabaseSession | null;
+  }>({ config: null, session: null });
+
+  latestDataRef.current = { ideas, labels };
+  syncAuthRef.current = { config: supabaseConfig, session: supabaseSession };
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -76,22 +102,89 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
     };
   }, []);
+
+  const performCloudSync = async (
+    overrideConfig?: SupabaseConfig,
+    overrideSession?: SupabaseSession,
+    silent = false
+  ) => {
+    const activeConfig = overrideConfig ?? syncAuthRef.current.config;
+    const activeSession = overrideSession ?? syncAuthRef.current.session;
+    if (!activeConfig || !activeSession) return;
+
+    setIsSyncing(true);
+    try {
+      const { ideas: curIdeas, labels: curLabels } = latestDataRef.current;
+      const { result, session: refreshedSession } = await syncWithSupabase(
+        activeConfig,
+        activeSession,
+        curIdeas,
+        curLabels
+      );
+      setSupabaseSession(refreshedSession);
+      setIdeas(result.ideas);
+      setLabels(result.labels);
+      setLastSyncedAt(result.syncedAt);
+      await Promise.all([
+        ideaRepository.saveIdeas(result.ideas),
+        ideaRepository.saveLabels(result.labels),
+      ]);
+      if (!silent) {
+        showToast("クラウドと同期しました");
+      }
+    } catch (err) {
+      if (!silent) {
+        throw err;
+      }
+      console.warn("[IdeaStock] 自動同期エラー:", err);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const scheduleAutoSync = () => {
+    if (!syncAuthRef.current.config || !syncAuthRef.current.session) return;
+    if (autoSyncTimerRef.current) {
+      clearTimeout(autoSyncTimerRef.current);
+    }
+    autoSyncTimerRef.current = setTimeout(() => {
+      performCloudSync(undefined, undefined, true).catch(() => {});
+    }, 1000);
+  };
 
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
-        const [{ ideas: loadedIdeas, labels: loadedLabels }, mockFlag] =
-          await Promise.all([
-            ideaRepository.initialize(),
-            ideaRepository.getForceMockMode(),
-          ]);
+        const [
+          { ideas: loadedIdeas, labels: loadedLabels },
+          mockFlag,
+          loadedConfig,
+          loadedSession,
+          loadedLastSync,
+        ] = await Promise.all([
+          ideaRepository.initialize(),
+          ideaRepository.getForceMockMode(),
+          loadSupabaseConfig(),
+          loadSupabaseSession(),
+          loadLastSyncedAt(),
+        ]);
         if (!mounted) return;
         setIdeas(loadedIdeas);
         setLabels(loadedLabels);
+        latestDataRef.current = { ideas: loadedIdeas, labels: loadedLabels };
         setForceMockAI(mockFlag);
+        setSupabaseConfig(loadedConfig);
+        setSupabaseSession(loadedSession);
+        setLastSyncedAt(loadedLastSync);
+
+        if (loadedConfig && loadedSession) {
+          syncAuthRef.current = { config: loadedConfig, session: loadedSession };
+          performCloudSync(loadedConfig, loadedSession, true).catch(() => {});
+        }
       } finally {
         if (mounted) setIsBooting(false);
       }
@@ -99,20 +192,25 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
     return () => {
       mounted = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const persistIdeas = (next: Idea[]) => {
     setIdeas(next);
+    latestDataRef.current = { ...latestDataRef.current, ideas: next };
     ideaRepository.saveIdeas(next).catch((err) => {
       console.warn("[IdeaStock] アイデア保存エラー:", err);
     });
+    scheduleAutoSync();
   };
 
   const persistLabels = (next: Label[]) => {
     setLabels(next);
+    latestDataRef.current = { ...latestDataRef.current, labels: next };
     ideaRepository.saveLabels(next).catch((err) => {
       console.warn("[IdeaStock] ラベル保存エラー:", err);
     });
+    scheduleAutoSync();
   };
 
   const aiStatus = useMemo(() => getAIConfigStatus(forceMockAI), [forceMockAI]);
@@ -257,7 +355,25 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
   };
 
   const handleDeleteIdea = (ideaId: string) => {
-    persistIdeas(ideas.filter((item) => item.id !== ideaId));
+    const nowIso = new Date().toISOString();
+    // クラウド同期のため論理削除トゥームストーンを保持（未同期ならそのまま除去）
+    if (supabaseSession) {
+      persistIdeas(
+        ideas.map((item) =>
+          item.id === ideaId
+            ? {
+                ...item,
+                deletedAt: nowIso,
+                updatedAt: nowIso,
+                syncStatus: "pending" as const,
+                version: item.version + 1,
+              }
+            : item
+        )
+      );
+    } else {
+      persistIdeas(ideas.filter((item) => item.id !== ideaId));
+    }
   };
 
   const handleCreateLabel = (name: string, colorKey: LabelColorKey) => {
@@ -297,15 +413,32 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
   };
 
   const handleDeleteLabel = (labelId: string) => {
-    persistLabels(labels.filter((l) => l.id !== labelId));
+    const nowIso = new Date().toISOString();
+    if (supabaseSession) {
+      persistLabels(
+        labels.map((l) =>
+          l.id === labelId
+            ? {
+                ...l,
+                deletedAt: nowIso,
+                updatedAt: nowIso,
+                syncStatus: "pending" as const,
+                version: l.version + 1,
+              }
+            : l
+        )
+      );
+    } else {
+      persistLabels(labels.filter((l) => l.id !== labelId));
+    }
     persistIdeas(
       ideas.map((idea) =>
         idea.labelIds.includes(labelId)
           ? {
               ...idea,
               labelIds: idea.labelIds.filter((id) => id !== labelId),
-              updatedAt: new Date().toISOString(),
-              syncStatus: "pending",
+              updatedAt: nowIso,
+              syncStatus: "pending" as const,
               version: idea.version + 1,
             }
           : idea
@@ -333,29 +466,38 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
     setSelectedLabelIds([]);
   };
 
-  const activeIdeaCount = useMemo(
-    () => ideas.filter((i) => !i.isArchived).length,
+  const visibleIdeas = useMemo(
+    () => ideas.filter((i) => !i.deletedAt),
     [ideas]
   );
+  const visibleLabels = useMemo(
+    () => labels.filter((l) => !l.deletedAt),
+    [labels]
+  );
+
+  const activeIdeaCount = useMemo(
+    () => visibleIdeas.filter((i) => !i.isArchived).length,
+    [visibleIdeas]
+  );
   const archivedIdeaCount = useMemo(
-    () => ideas.filter((i) => i.isArchived).length,
-    [ideas]
+    () => visibleIdeas.filter((i) => i.isArchived).length,
+    [visibleIdeas]
   );
 
   const labelCounts = useMemo(() => {
     const map = new Map<string, number>();
-    for (const idea of ideas) {
+    for (const idea of visibleIdeas) {
       if (idea.isArchived) continue;
       for (const lid of idea.labelIds) {
         map.set(lid, (map.get(lid) || 0) + 1);
       }
     }
     return map;
-  }, [ideas]);
+  }, [visibleIdeas]);
 
   const filteredIdeas = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return ideas.filter((idea) => {
+    return visibleIdeas.filter((idea) => {
       if (showArchived) {
         if (!idea.isArchived) return false;
       } else {
@@ -373,17 +515,17 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
       const inTitle = idea.title.toLowerCase().includes(q);
       const inBody = idea.body.toLowerCase().includes(q);
       const inLabels = idea.labelIds.some((lid) => {
-        const lbl = labels.find((l) => l.id === lid);
+        const lbl = visibleLabels.find((l) => l.id === lid);
         return lbl ? lbl.name.toLowerCase().includes(q) : false;
       });
       return inTitle || inBody || inLabels;
     });
-  }, [ideas, labels, showArchived, selectedLabelIds, labelMatchMode, searchQuery]);
+  }, [visibleIdeas, visibleLabels, showArchived, selectedLabelIds, labelMatchMode, searchQuery]);
 
   const handleExportCsv = async () => {
-    const targetIdeas = filteredIdeas.length > 0 ? filteredIdeas : ideas;
+    const targetIdeas = filteredIdeas.length > 0 ? filteredIdeas : visibleIdeas;
     try {
-      const result = await exportIdeasToCsv(targetIdeas, labels);
+      const result = await exportIdeasToCsv(targetIdeas, visibleLabels);
       if (result.method === "empty") {
         showToast("エクスポートするアイデアがありません");
         return;
@@ -442,6 +584,32 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
         </View>
 
         <View style={styles.headerActions}>
+          <Pressable
+            onPress={() => setCloudSyncVisible(true)}
+            style={[
+              styles.iconBtn,
+              {
+                backgroundColor: supabaseSession
+                  ? theme.accentTealSoft
+                  : theme.bgSurface,
+                borderColor: supabaseSession
+                  ? theme.accentTealBorder
+                  : theme.borderSubtle,
+              },
+            ]}
+            accessibilityLabel="クラウド同期設定を開く"
+          >
+            {isSyncing ? (
+              <ActivityIndicator size="small" color={theme.accentTeal} />
+            ) : (
+              <Ionicons
+                name={supabaseSession ? "cloud-done-outline" : "cloud-outline"}
+                size={18}
+                color={supabaseSession ? theme.accentTeal : theme.textPrimary}
+              />
+            )}
+          </Pressable>
+
           <Pressable
             onPress={handleToggleMockMode}
             style={[
@@ -548,7 +716,7 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
       {/* 省スペース・ラベルプルダウン & CSVエクスポートバー */}
       <View style={styles.toolbarRow}>
         <LabelFilterDropdown
-          labels={labels}
+          labels={visibleLabels}
           selectedLabelIds={selectedLabelIds}
           showArchived={showArchived}
           matchMode={labelMatchMode}
@@ -596,7 +764,7 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
         renderItem={({ item }) => (
           <IdeaCard
             idea={item}
-            labels={labels}
+            labels={visibleLabels}
             theme={theme}
             onPress={(clicked) => setSelectedIdea(clicked)}
           />
@@ -727,7 +895,7 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
       <IdeaQuickCaptureSheet
         visible={captureVisible}
         initialMode={captureMode}
-        existingLabels={labels}
+        existingLabels={visibleLabels}
         forceMockAI={forceMockAI}
         theme={theme}
         onClose={() => setCaptureVisible(false)}
@@ -736,7 +904,7 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
 
       <IdeaDetailSheet
         idea={selectedIdea}
-        labels={labels}
+        labels={visibleLabels}
         forceMockAI={forceMockAI}
         theme={theme}
         onClose={() => setSelectedIdea(null)}
@@ -747,13 +915,26 @@ export function HomeScreen({ theme, onToggleTheme }: HomeScreenProps) {
 
       <LabelManagerSheet
         visible={labelManagerVisible}
-        labels={labels}
-        ideas={ideas}
+        labels={visibleLabels}
+        ideas={visibleIdeas}
         theme={theme}
         onClose={() => setLabelManagerVisible(false)}
         onCreateLabel={handleCreateLabel}
         onUpdateLabel={handleUpdateLabel}
         onDeleteLabel={handleDeleteLabel}
+      />
+
+      <CloudSyncSheet
+        visible={cloudSyncVisible}
+        config={supabaseConfig}
+        session={supabaseSession}
+        lastSyncedAt={lastSyncedAt}
+        isSyncing={isSyncing}
+        theme={theme}
+        onClose={() => setCloudSyncVisible(false)}
+        onConfigChanged={setSupabaseConfig}
+        onSessionChanged={setSupabaseSession}
+        onRequestSync={(cfg, sess) => performCloudSync(cfg, sess, false)}
       />
     </View>
   );

@@ -36,6 +36,8 @@ jobs:
           EXPO_PUBLIC_AI_MODE: ${{ vars.EXPO_PUBLIC_AI_MODE || 'auto' }}
           EXPO_PUBLIC_GEMINI_MODEL: ${{ vars.EXPO_PUBLIC_GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
           EXPO_PUBLIC_API_BASE_URL: ${{ vars.EXPO_PUBLIC_API_BASE_URL || '' }}
+          EXPO_PUBLIC_SUPABASE_URL: ${{ vars.EXPO_PUBLIC_SUPABASE_URL || '' }}
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.EXPO_PUBLIC_SUPABASE_ANON_KEY || '' }}
         run: npm run build:web
 
       - name: Disable Jekyll for _expo static assets
